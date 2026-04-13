@@ -99,23 +99,10 @@ class Recording:
     detrended: np.ndarray | None = None
     denoised: np.ndarray | None = None
 
-    split_x: float | None = None
-    split_y: float | None = None
-    age_hpf: float | None = None
 
-    group1_idx: np.ndarray | None = None
-    group2_idx: np.ndarray | None = None
-    group3_idx: np.ndarray | None = None
-    group4_idx: np.ndarray | None = None
-
-    line1_points: tuple | None = None
-    line2_points: tuple | None = None
-    line1_a: float | None = None
-    line1_b: float | None = None
-    line2_a: float | None = None
-    line2_b: float | None = None
-    line1_vertical_x: float | None = None
-    line2_vertical_x: float | None = None
+    roi_labels: list[set[str]] = field(default_factory=list)  # 1st ROI：{"mn", "pmn", "left"}
+    named_masks: dict[str, np.ndarray] = field(default_factory=dict) # "mn" ->  ROI 1,3,6,8...
+    label_geometries: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     notes: dict[str, Any] = field(default_factory=dict)
 
@@ -138,18 +125,11 @@ class Episode:
     detrended: np.ndarray
     denoised: np.ndarray
 
-    group1_idx: np.ndarray | None = None
-    group2_idx: np.ndarray | None = None
-    group3_idx: np.ndarray | None = None
-    group4_idx: np.ndarray | None = None
-
-    active_left: int | None = None
-    active_right: int | None = None
-    active_top: int | None = None
-    active_bottom: int | None = None
-    active_sim: int | None = None
     stimulus: int | None = None
     animal_idx: int | None = None
+
+    roi_labels: list[set[str]] | None = None
+    named_masks: dict[str, np.ndarray] = field(default_factory=dict)
 
 # ============================================================================
 # SECTION 2. FILE DISCOVERY
@@ -571,6 +551,7 @@ def compile_recordings(
                     f"Mismatch after filtering in {suite2p_dir}: "
                     f"c_raw rows={c_raw.shape[0]}, roi_x={len(roi_x)}, roi_y={len(roi_y)}"
                 )
+            n_cells = c_raw.shape[0]
 
             recordings.append(
                 Recording(
@@ -580,6 +561,11 @@ def compile_recordings(
                     roi_x=roi_x,
                     roi_y=roi_y,
                     fs=fs,
+
+                    roi_labels=[set() for _ in range(n_cells)],
+                    named_masks={},
+                    label_geometries={},
+           
                     notes={
                         "source": "suite2p",
                         "suite2p_dir": str(suite2p_dir),
@@ -773,272 +759,493 @@ def plot_deltaff_validation(rec: Recording, recording_index: int, n_cells: int =
         fig.savefig(save_dir / f"recording_{recording_index:03d}_deltaff_validation.png", dpi=150)
     plt.show(block=False)
 
-
-
-
 # ============================================================================
-# SECTION 9. VALIDATE SPATIAL GROUPS
-# This reproduces the 'split left and right' check, but spatially correctly.
+# SECTION 8. LABEL UTILITIES
 # ============================================================================
 
+def normalize_label_name(name: str) -> str:
+    name = name.strip().lower().replace(" ", "_")
+    return name
 
-def assign_line_groups_interactive(rec: Recording, recording_index: int) -> None:
-    """
-    Click 2 points to define a separating line.
-    Points above the line go to one group, below the line to the other group.
 
-    Saved fields:
-        rec.group1_idx
-        rec.group2_idx
-        rec.line_points
-        rec.line_a
-        rec.line_b
-    """
-    fig, ax = plt.subplots(figsize=(7, 6))
-    ax.scatter(rec.roi_x, rec.roi_y, s=35)
-    ax.invert_yaxis()
-    ax.set_title(
-        f"Recording {recording_index}: click 2 points to define split line"
-    )
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    plt.tight_layout()
+def add_label_to_indices(
+    rec: Recording,
+    label_name: str,
+    indices: np.ndarray,
+    geometry: dict[str, Any] | None = None,
+) -> None:
+    _ensure_label_structures(rec)
+    label_name = normalize_label_name(label_name)
+    idx = np.unique(np.asarray(indices, dtype=int))
 
-    pts = plt.ginput(2, timeout=-1)
-    plt.close(fig)
-
-    if len(pts) != 2:
-        raise ValueError("You must click exactly 2 points.")
-
-    (x1, y1), (x2, y2) = pts
-
-    # handle vertical line separately
-    if np.isclose(x1, x2):
-        rec.line_a = None
-        rec.line_b = None
-        rec.line_points = ((x1, y1), (x2, y2))
-
-        # group by x relative to vertical line
-        group1 = rec.roi_x < x1
-        group2 = rec.roi_x >= x1
+    if label_name not in rec.named_masks:
+        rec.named_masks[label_name] = idx
     else:
-        a = (y2 - y1) / (x2 - x1)
-        b = y1 - a * x1
-
-        rec.line_a = float(a)
-        rec.line_b = float(b)
-        rec.line_points = ((x1, y1), (x2, y2))
-
-        y_line = a * rec.roi_x + b
-
-        # because image y-axis is inverted visually, don't worry:
-        # grouping still uses actual coordinates consistently
-        group1 = rec.roi_y < y_line
-        group2 = rec.roi_y >= y_line
-
-    rec.group1_idx = np.where(group1)[0]
-    rec.group2_idx = np.where(group2)[0]
-
-def plot_line_groups(rec: Recording, recording_index: int) -> None:
-    """
-    Plot ROI centers colored by the interactive line-based grouping.
-    """
-    fig, ax = plt.subplots(figsize=(7, 6))
-
-    ax.scatter(
-        rec.roi_x[rec.group1_idx],
-        rec.roi_y[rec.group1_idx],
-        s=40,
-        label="group 1",
-    )
-    ax.scatter(
-        rec.roi_x[rec.group2_idx],
-        rec.roi_y[rec.group2_idx],
-        s=40,
-        label="group 2",
-    )
-
-    # draw line
-    (x1, y1), (x2, y2) = rec.line_points
-    ax.plot([x1, x2], [y1, y2], "r--", lw=2, label="split line")
-
-    ax.invert_yaxis()
-    ax.set_title(f"Recording {recording_index}: line-based groups")
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    ax.legend()
-    plt.tight_layout()
-    plt.show(block=False)
-
-def assign_two_line_groups_interactive(rec: Recording, recording_index: int) -> None:
-    """
-    Click 4 points total:
-    - first 2 points define line 1
-    - next 2 points define line 2
-
-    The 4 groups are defined by the combination of:
-    side of line 1  x  side of line 2
-    """
-
-    fig, ax = plt.subplots(figsize=(7, 6))
-    ax.scatter(rec.roi_x, rec.roi_y, s=35)
-    ax.invert_yaxis()
-    ax.set_title(
-        f"Recording {recording_index}: click 2 points for line 1, then 2 points for line 2"
-    )
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    plt.tight_layout()
-
-    pts = plt.ginput(4, timeout=-1)
-    plt.close(fig)
-
-    if len(pts) != 4:
-        raise ValueError("You must click exactly 4 points.")
-
-    (x1, y1), (x2, y2), (x3, y3), (x4, y4) = pts
-
-    # -------- line 1 --------
-    if np.isclose(x1, x2):
-        rec.line1_vertical_x = float(x1)
-        rec.line1_a = None
-        rec.line1_b = None
-        side1 = rec.roi_x < x1
-    else:
-        a1 = (y2 - y1) / (x2 - x1)
-        b1 = y1 - a1 * x1
-        rec.line1_a = float(a1)
-        rec.line1_b = float(b1)
-        rec.line1_vertical_x = None
-        y_line1 = a1 * rec.roi_x + b1
-        side1 = rec.roi_y < y_line1
-
-    # -------- line 2 --------
-    if np.isclose(x3, x4):
-        rec.line2_vertical_x = float(x3)
-        rec.line2_a = None
-        rec.line2_b = None
-        side2 = rec.roi_x < x3
-    else:
-        a2 = (y4 - y3) / (x4 - x3)
-        b2 = y3 - a2 * x3
-        rec.line2_a = float(a2)
-        rec.line2_b = float(b2)
-        rec.line2_vertical_x = None
-        y_line2 = a2 * rec.roi_x + b2
-        side2 = rec.roi_y < y_line2
-
-    rec.line1_points = ((x1, y1), (x2, y2))
-    rec.line2_points = ((x3, y3), (x4, y4))
-
-    # 4 groups from the two binary splits
-    rec.group1_idx = np.where(side1 & side2)[0]
-    rec.group2_idx = np.where(side1 & (~side2))[0]
-    rec.group3_idx = np.where((~side1) & side2)[0]
-    rec.group4_idx = np.where((~side1) & (~side2))[0]
-
-def plot_two_line_groups(rec: Recording, recording_index: int) -> None:
-    fig, ax = plt.subplots(figsize=(7, 6))
-
-    ax.scatter(rec.roi_x[rec.group1_idx], rec.roi_y[rec.group1_idx], s=40, label="group 1")
-    ax.scatter(rec.roi_x[rec.group2_idx], rec.roi_y[rec.group2_idx], s=40, label="group 2")
-    ax.scatter(rec.roi_x[rec.group3_idx], rec.roi_y[rec.group3_idx], s=40, label="group 3")
-    ax.scatter(rec.roi_x[rec.group4_idx], rec.roi_y[rec.group4_idx], s=40, label="group 4")
-
-    # draw line 1
-    (x1, y1), (x2, y2) = rec.line1_points
-    ax.plot([x1, x2], [y1, y2], "r--", lw=2, label="line 1")
-
-    # draw line 2
-    (x3, y3), (x4, y4) = rec.line2_points
-    ax.plot([x3, x4], [y3, y4], "k--", lw=2, label="line 2")
-
-    ax.invert_yaxis()
-    ax.set_title(f"Recording {recording_index}: 4 groups by 2 lines")
-    ax.set_xlabel("x")
-    ax.set_ylabel("y")
-    ax.legend()
-    plt.tight_layout()
-    plt.show(block=False)
-
-def compute_group_mean_traces_4groups(rec: Recording) -> dict[str, np.ndarray]:
-    """
-    Compute mean deltaF/F trace for each of the 4 groups.
-    Returns a dict with keys: group1, group2, group3, group4
-    """
-    if rec.delta_ff is None:
-        raise ValueError("rec.delta_ff is None. Run Section 4 first.")
-
-    out = {}
-
-    for name, idx in [
-        ("group1", rec.group1_idx),
-        ("group2", rec.group2_idx),
-        ("group3", rec.group3_idx),
-        ("group4", rec.group4_idx),
-    ]:
-        if idx is None or len(idx) == 0:
-            out[name] = np.full(rec.delta_ff.shape[1], np.nan)
-        else:
-            out[name] = np.nanmean(rec.delta_ff[idx, :], axis=0)
-
-    return out
-
-def plot_group_mean_traces_4groups(rec: Recording, recording_index: int) -> dict[str, dict[str, float]]:
-    """
-    Plot mean deltaF/F traces for 4 groups and mark peak time of each group.
-
-    Returns:
-        peak_info = {
-            "group1": {"peak_time": ..., "peak_value": ...},
-            ...
-        }
-    """
-    if rec.time_s is None:
-        raise ValueError("rec.time_s is None. Run Section 3 first.")
-    if rec.delta_ff is None:
-        raise ValueError("rec.delta_ff is None. Run Section 4 first.")
-
-    traces = compute_group_mean_traces_4groups(rec)
-
-    fig, ax = plt.subplots(figsize=(12, 5))
-
-    peak_info = {}
-
-    for name in ["group1", "group2", "group3", "group4"]:
-        trace = traces[name]
-
-        ax.plot(rec.time_s, trace, lw=1.5, label=name)
-
-        if np.all(np.isnan(trace)):
-            peak_info[name] = {"peak_time": np.nan, "peak_value": np.nan}
-            continue
-
-        peak_idx = int(np.nanargmax(trace))
-        peak_t = float(rec.time_s[peak_idx])
-        peak_v = float(trace[peak_idx])
-
-        peak_info[name] = {"peak_time": peak_t, "peak_value": peak_v}
-
-        ax.plot(peak_t, peak_v, "o", ms=6)
-        ax.text(peak_t, peak_v, f" {name}", fontsize=9)
-
-    ax.set_title(f"Recording {recording_index}: 4-group mean ΔF/F traces")
-    ax.set_xlabel("time (s)")
-    ax.set_ylabel("mean ΔF/F")
-    ax.legend()
-    ax.axhline(0, ls="--", lw=0.8)
-    plt.tight_layout()
-    plt.show(block=False)
-
-    print(f"Recording {recording_index} peak summary:")
-    for name in ["group1", "group2", "group3", "group4"]:
-        print(
-            f"  {name}: peak_time = {peak_info[name]['peak_time']:.3f} s, "
-            f"peak_value = {peak_info[name]['peak_value']:.4f}"
+        rec.named_masks[label_name] = np.unique(
+            np.concatenate([rec.named_masks[label_name], idx])
         )
 
-    return peak_info
+    for i in idx:
+        rec.roi_labels[i].add(label_name)
+
+    if geometry is not None:
+        rec.label_geometries.setdefault(label_name, []).append(geometry)
+
+
+def get_label_indices(rec: Recording, label_name: str) -> np.ndarray:
+    _ensure_label_structures(rec)
+    label_name = normalize_label_name(label_name)
+    return rec.named_masks.get(label_name, np.array([], dtype=int))
+
+def list_label_names(rec: Recording) -> list[str]:
+    _ensure_label_structures(rec)
+    return sorted(rec.named_masks.keys())
+
+
+
+# ============================================================================
+# SECTION 9. INTERACTIVE POLYGON LABELING SESSION
+# Draw polygon -> name it -> continue -> finish manually
+# ============================================================================
+
+from matplotlib.widgets import PolygonSelector, Button
+from matplotlib.path import Path as MplPath
+from matplotlib.patches import Polygon as MplPolygon
+
+
+def _ensure_label_structures(rec: Recording) -> None:
+    n_cells = len(rec.roi_x)
+
+    if rec.roi_labels is None or len(rec.roi_labels) != n_cells:
+        rec.roi_labels = [set() for _ in range(n_cells)]
+
+    if rec.named_masks is None:
+        rec.named_masks = {}
+
+    if rec.label_geometries is None:
+        rec.label_geometries = {}
+
+
+def rebuild_named_masks(rec: Recording) -> None:
+    """
+    Rebuild named_masks from roi_labels.
+    Always store index arrays, not boolean masks.
+    """
+    _ensure_label_structures(rec)
+
+    all_labels = sorted({
+        lab
+        for labs in rec.roi_labels
+        for lab in labs
+    })
+
+    rec.named_masks = {
+        lab: np.array(
+            [i for i, labs in enumerate(rec.roi_labels) if lab in labs],
+            dtype=int
+        )
+        for lab in all_labels
+    }
+
+
+def _polygon_to_mask(rec: Recording, verts: np.ndarray) -> np.ndarray:
+    """
+    Convert polygon vertices to ROI mask.
+    """
+    pts = np.column_stack([rec.roi_x, rec.roi_y])
+    poly_path = MplPath(verts)
+    return poly_path.contains_points(pts)
+
+
+def _remove_label_from_all_rois(rec: Recording, label: str) -> None:
+    """
+    Remove a label from all ROI label sets.
+    """
+    for labs in rec.roi_labels:
+        labs.discard(label)
+
+
+
+def _apply_single_label_polygon(rec: Recording, label: str, poly: np.ndarray) -> None:
+    _ensure_label_structures(rec)
+    label = normalize_label_name(label)
+
+     # remove old label assignment first
+    _remove_label_from_all_rois(rec, label)
+    # assign new polygon
+    idx = np.where(_polygon_to_mask(rec, poly))[0]
+    for i in idx:
+        rec.roi_labels[i].add(label)
+
+    rec.label_geometries[label] = [
+        {
+            "method": "polygon",
+            "points": np.asarray(poly, dtype=float),
+        }
+    ]
+
+    rebuild_named_masks(rec)
+
+def remove_label(rec: Recording, label: str) -> None:
+    """
+    Remove a saved label completely.
+    """
+    _ensure_label_structures(rec)
+
+    _remove_label_from_all_rois(rec, label)
+
+    if label in rec.named_masks:
+        del rec.named_masks[label]
+
+    if label in rec.label_geometries:
+        del rec.label_geometries[label]
+
+    rebuild_named_masks(rec)
+
+
+def assign_polygon_labels_interactive(
+    rec: Recording,
+    recording_index: int | None = None,
+) -> None:
+    """
+    Interactive session:
+    draw polygon -> name it -> save -> continue drawing next one -> finish manually.
+
+    Buttons
+    -------
+    Accept current
+        Save current polygon and ask for a label name.
+    Redraw current
+        Clear current polygon and redraw it.
+    Undo last saved
+        Remove the most recently saved label in this session.
+    Finish session
+        End the whole session.
+
+    Notes
+    -----
+    - Each saved label stores one polygon.
+    - Reusing an existing label name overwrites that old label geometry.
+    - ROIs may belong to multiple labels.
+    """
+    _ensure_label_structures(rec)
+
+    # track saved labels in THIS session for undo
+    session_saved_labels: list[str] = []
+
+    current_verts: list[tuple[float, float]] = []
+    current_preview_patch: MplPolygon | None = None
+    finished = {"value": False}
+
+    fig = plt.figure(figsize=(10, 7))
+    ax = fig.add_axes([0.06, 0.10, 0.68, 0.84])
+
+    ax_accept = fig.add_axes([0.78, 0.74, 0.18, 0.08])
+    ax_redraw = fig.add_axes([0.78, 0.62, 0.18, 0.08])
+    ax_undo = fig.add_axes([0.78, 0.50, 0.18, 0.08])
+    ax_finish = fig.add_axes([0.78, 0.38, 0.18, 0.08])
+
+    btn_accept = Button(ax_accept, "Accept current")
+    btn_redraw = Button(ax_redraw, "Redraw current")
+    btn_undo = Button(ax_undo, "Undo last saved")
+    btn_finish = Button(ax_finish, "Finish session")
+
+    base_scatter = ax.scatter(rec.roi_x, rec.roi_y, s=28, alpha=0.75)
+    ax.invert_yaxis()
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+
+    prefix = f"Recording {recording_index}: " if recording_index is not None else ""
+    ax.set_title(
+        f"{prefix}Polygon labeling session\n"
+        "Draw polygon vertices, double-click to finish current polygon.\n"
+        "Then choose Accept / Redraw / Undo / Finish."
+    )
+
+    info_text = ax.text(
+        0.01, 0.01,
+        "Current polygon: not ready",
+        transform=ax.transAxes,
+        fontsize=9,
+        verticalalignment="bottom",
+        bbox=dict(boxstyle="round", facecolor="white", alpha=0.75),
+    )
+
+    def redraw_saved_overlays():
+        keep = current_preview_patch
+        for patch in list(ax.patches):
+            if keep is not None and patch is keep:
+                continue
+            try:
+                patch.remove()
+            except Exception:
+                pass
+    
+        for label, geoms in rec.label_geometries.items():
+            if geoms is None:
+                continue
+    
+            for geom in geoms:
+                if not isinstance(geom, dict):
+                    print(f"Skipping invalid geometry for label '{label}': {geom}")
+                    continue
+    
+                method = geom.get("method")
+    
+                if method == "polygon":
+                    poly_arr = np.asarray(geom.get("points"), dtype=float)
+    
+                    if poly_arr.ndim != 2 or poly_arr.shape[1] != 2 or poly_arr.shape[0] < 3:
+                        print(f"Skipping invalid polygon for label '{label}': {geom}")
+                        continue
+    
+                    patch = MplPolygon(
+                        poly_arr,
+                        closed=True,
+                        fill=False,
+                        edgecolor="tab:red",
+                        linewidth=1.8,
+                        linestyle="-",
+                        alpha=0.9,
+                    )
+                    ax.add_patch(patch)
+    
+                    cx = np.mean(poly_arr[:, 0])
+                    cy = np.mean(poly_arr[:, 1])
+                    ax.text(cx, cy, str(label), fontsize=9, ha="center", va="center")
+
+        fig.canvas.draw_idle()
+
+    def clear_current_preview():
+        nonlocal current_preview_patch
+        if current_preview_patch is not None:
+            try:
+                current_preview_patch.remove()
+            except Exception:
+                pass
+            current_preview_patch = None
+
+    def update_current_preview():
+        nonlocal current_preview_patch
+        clear_current_preview()
+
+        if len(current_verts) >= 3:
+            current_preview_patch = MplPolygon(
+                np.asarray(current_verts, dtype=float),
+                closed=True,
+                fill=False,
+                edgecolor="tab:blue",
+                linewidth=2.2,
+                linestyle="--",
+                alpha=0.95,
+            )
+            ax.add_patch(current_preview_patch)
+            info_text.set_text(f"Current polygon ready: {len(current_verts)} vertices")
+        else:
+            info_text.set_text(
+                f"Current polygon: {len(current_verts)} vertices (need at least 3)"
+            )
+
+        fig.canvas.draw_idle()
+
+    def onselect(verts):
+        nonlocal current_verts
+        current_verts = [
+            (float(x), float(y))
+            for x, y in verts
+            if x is not None and y is not None
+        ]
+        update_current_preview()
+
+    selector = PolygonSelector(
+        ax,
+        onselect,
+        useblit=True,
+        props=dict(color="tab:blue", linestyle="--", linewidth=2, alpha=0.9),
+    )
+
+    def accept_current(event):
+        nonlocal current_verts
+
+        if len(current_verts) < 3:
+            print("Current polygon is not valid. Need at least 3 vertices.")
+            return
+
+        label = input("Enter label name for current polygon: ").strip()
+        if not label:
+            print("Empty label. Current polygon not saved.")
+            return
+
+        poly = np.asarray(current_verts, dtype=float)
+        _apply_single_label_polygon(rec, label, poly)
+
+        session_saved_labels.append(label)
+
+        n_selected = int(len(rec.named_masks.get(label, np.array([], dtype=int))))
+        print(f"Saved label '{label}' with {n_selected} ROIs.")
+
+        # reset current polygon
+        current_verts = []
+        clear_current_preview()
+        info_text.set_text("Current polygon: not ready")
+
+        try:
+            selector.clear()
+        except Exception:
+            pass
+
+        redraw_saved_overlays()
+
+    def redraw_current(event):
+        nonlocal current_verts
+        current_verts = []
+        clear_current_preview()
+        info_text.set_text("Current polygon cleared. Draw again.")
+        try:
+            selector.clear()
+        except Exception:
+            pass
+        fig.canvas.draw_idle()
+        print("Current polygon cleared. Please redraw.")
+
+    def undo_last(event):
+        if len(session_saved_labels) == 0:
+            print("No saved label in this session to undo.")
+            return
+
+        last_label = session_saved_labels.pop()
+        remove_label(rec, last_label)
+        print(f"Removed last saved label: '{last_label}'")
+        redraw_saved_overlays()
+
+    def finish_session(event):
+        finished["value"] = True
+        plt.close(fig)
+
+    btn_accept.on_clicked(accept_current)
+    btn_redraw.on_clicked(redraw_current)
+    btn_undo.on_clicked(undo_last)
+    btn_finish.on_clicked(finish_session)
+
+    # draw any pre-existing saved labels
+    redraw_saved_overlays()
+
+    plt.show(block=False)
+    while plt.fignum_exists(fig.number) and not finished["value"]:
+        plt.pause(0.1)
+
+    rebuild_named_masks(rec)
+    print("Polygon labeling session finished.")
+
+
+def plot_named_groups(
+    rec: Recording,
+    recording_index: int | None = None,
+    show_polygons: bool = True,
+) -> None:
+    """
+    Plot ROI centers colored by labels.
+    Multi-label ROIs are black x, unlabeled are gray.
+    """
+    _ensure_label_structures(rec)
+    rebuild_named_masks(rec)
+
+    fig, ax = plt.subplots(figsize=(8, 7))
+
+    label_count_per_roi = np.array([len(x) for x in rec.roi_labels], dtype=int)
+    unlabeled_mask = label_count_per_roi == 0
+    multi_mask = label_count_per_roi >= 2
+
+    if np.any(unlabeled_mask):
+        ax.scatter(
+            rec.roi_x[unlabeled_mask],
+            rec.roi_y[unlabeled_mask],
+            s=24,
+            c="lightgray",
+            label="unlabeled",
+            alpha=0.8,
+        )
+
+    labels = sorted(rec.named_masks.keys(), key=str.lower)
+
+    for label in labels:
+        idx = rec.named_masks[label]
+        single_idx = np.array([i for i in idx if len(rec.roi_labels[i]) == 1], dtype=int)
+        if len(single_idx) == 0:
+            continue
+
+        ax.scatter(
+            rec.roi_x[single_idx],
+            rec.roi_y[single_idx],
+            s=34,
+            label=f"{label} ({len(idx)})",
+            alpha=0.9,
+        )
+
+    if np.any(multi_mask):
+        ax.scatter(
+            rec.roi_x[multi_mask],
+            rec.roi_y[multi_mask],
+            s=40,
+            c="black",
+            marker="x",
+            label=f"multi-label ({int(np.sum(multi_mask))})",
+        )
+
+    if show_polygons:
+        for label, geoms in rec.label_geometries.items():
+            for geom in geoms:
+                if not isinstance(geom, dict):
+                    continue
+    
+                if geom.get("method") == "polygon":
+                    poly_arr = np.asarray(geom.get("points"), dtype=float)
+    
+                    if poly_arr.ndim != 2 or poly_arr.shape[1] != 2 or poly_arr.shape[0] < 3:
+                        continue
+    
+                    patch = MplPolygon(
+                        poly_arr,
+                        closed=True,
+                        fill=False,
+                        linewidth=1.8,
+                        linestyle="--",
+                        alpha=0.9,
+                    )
+                    ax.add_patch(patch)
+    
+                    cx = np.mean(poly_arr[:, 0])
+                    cy = np.mean(poly_arr[:, 1])
+                    ax.text(cx, cy, label, fontsize=9, ha="center", va="center")
+
+    ax.invert_yaxis()
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+
+    prefix = f"Recording {recording_index}: " if recording_index is not None else ""
+    ax.set_title(f"{prefix}named ROI groups")
+    ax.legend(loc="best", fontsize=9)
+    plt.tight_layout()
+    plt.show(block=False)
+
+
+def summarize_labels(rec: Recording) -> pd.DataFrame:
+    _ensure_label_structures(rec)
+    rebuild_named_masks(rec)
+
+    rows = []
+    for label, idx in sorted(rec.named_masks.items(), key=lambda x: x[0].lower()):
+        rows.append({
+            "label": label,
+            "n_rois": int(len(idx)),
+            "n_polygons": len(rec.label_geometries.get(label, [])),
+        })
+    return pd.DataFrame(rows)
+
+# ============================================================================
+# SECTION 9B. VALIDATE SPATIAL GROUPS
+# This reproduces the 'split left and right' check, but spatially correctly.
+# ============================================================================
 
 def _zscore_rows(arr: np.ndarray) -> np.ndarray:
     """
@@ -1049,163 +1256,6 @@ def _zscore_rows(arr: np.ndarray) -> np.ndarray:
     sd = np.nanstd(arr, axis=1, keepdims=True)
     sd[sd == 0] = 1.0
     return (arr - mu) / sd
-
-def plot_group_heatmap_4groups(rec: Recording, recording_index: int, use_zscore: bool = False) -> None:
-    """
-    Plot a 4-row heatmap using the mean deltaF/F of each group.
-
-    Parameters
-    ----------
-    use_zscore : bool
-        If True, row-wise z-score the 4 group traces before plotting.
-        Useful when amplitudes differ a lot across groups.
-    """
-    if rec.time_s is None:
-        raise ValueError("rec.time_s is None. Run Section 3 first.")
-    if rec.delta_ff is None:
-        raise ValueError("rec.delta_ff is None. Run Section 4 first.")
-
-    traces = compute_group_mean_traces_4groups(rec)
-
-    mat = np.vstack([
-        traces["group1"],
-        traces["group2"],
-        traces["group3"],
-        traces["group4"],
-    ])
-
-    if use_zscore:
-        plot_mat = _zscore_rows(mat)
-        title_suffix = " (row z-score)"
-    else:
-        plot_mat = mat
-        title_suffix = " (mean ΔF/F)"
-
-    fig, ax = plt.subplots(figsize=(12, 3.5))
-    im = ax.imshow(
-        plot_mat,
-        aspect="auto",
-        cmap="viridis",
-        interpolation="nearest",
-        extent=[rec.time_s[0], rec.time_s[-1], 4.5, 0.5],
-    )
-
-    ax.set_yticks([1, 2, 3, 4])
-    ax.set_yticklabels(["group1", "group2", "group3", "group4"])
-    ax.set_xlabel("time (s)")
-    ax.set_title(f"Recording {recording_index}: 4-group heatmap{title_suffix}")
-    plt.colorbar(im, ax=ax, label="value")
-    plt.tight_layout()
-    plt.show(block=False)
-
-def plot_cell_heatmap_4groups(
-    rec: Recording,
-    recording_index: int,
-    use_zscore: bool = True,
-    sort_within_group_by_peak: bool = True,
-) -> None:
-    """
-    Plot cell-level heatmap, with rows sorted by group and optionally by peak time.
-
-    Parameters
-    ----------
-    use_zscore : bool
-        If True, row-wise z-score each cell trace for better visibility.
-    sort_within_group_by_peak : bool
-        If True, sort cells inside each group by their peak time.
-    """
-    if rec.time_s is None:
-        raise ValueError("rec.time_s is None. Run Section 3 first.")
-    if rec.delta_ff is None:
-        raise ValueError("rec.delta_ff is None. Run Section 4 first.")
-
-    groups = [
-        ("group1", rec.group1_idx),
-        ("group2", rec.group2_idx),
-        ("group3", rec.group3_idx),
-        ("group4", rec.group4_idx),
-    ]
-
-    ordered_idx = []
-    group_boundaries = []
-    group_labels = []
-
-    start = 0
-    for name, idx in groups:
-        if idx is None or len(idx) == 0:
-            continue
-
-        idx = np.asarray(idx)
-
-        if sort_within_group_by_peak:
-            peak_times = np.nanargmax(rec.delta_ff[idx, :], axis=1)
-            order = np.argsort(peak_times)
-            idx = idx[order]
-
-        ordered_idx.extend(idx.tolist())
-        end = start + len(idx)
-        group_boundaries.append((start, end))
-        group_labels.append(name)
-        start = end
-
-    if len(ordered_idx) == 0:
-        raise ValueError("No cells found in any group.")
-
-    mat = rec.delta_ff[np.asarray(ordered_idx), :]
-
-    if use_zscore:
-        plot_mat = _zscore_rows(mat)
-        title_suffix = " (cell z-score)"
-        cbar_label = "z-score"
-    else:
-        plot_mat = mat
-        title_suffix = " (ΔF/F)"
-        cbar_label = "ΔF/F"
-
-    fig, ax = plt.subplots(figsize=(12, 7))
-    im = ax.imshow(
-        plot_mat,
-        aspect="auto",
-        cmap="viridis",
-        interpolation="nearest",
-        extent=[rec.time_s[0], rec.time_s[-1], plot_mat.shape[0], 0],
-    )
-
-    # horizontal separators between groups
-    for start, end in group_boundaries[:-1]:
-        ax.axhline(end, color="w", lw=1.0)
-
-    # label group midpoints
-    yticks = []
-    yticklabels = []
-    for (start, end), label in zip(group_boundaries, group_labels):
-        yticks.append((start + end) / 2)
-        yticklabels.append(label)
-
-    ax.set_yticks(yticks)
-    ax.set_yticklabels(yticklabels)
-    ax.set_xlabel("time (s)")
-    ax.set_ylabel("cells (grouped)")
-    ax.set_title(f"Recording {recording_index}: cell heatmap by 4 groups{title_suffix}")
-    plt.colorbar(im, ax=ax, label=cbar_label)
-    plt.tight_layout()
-    plt.show(block=False)
-
-def plot_group_and_cell_heatmaps_4groups(rec: Recording, recording_index: int) -> None:
-    """
-    Convenience wrapper:
-    1) group-level heatmap with raw mean ΔF/F
-    2) group-level heatmap with row z-score
-    3) cell-level heatmap with row z-score
-    """
-    plot_group_heatmap_4groups(rec, recording_index, use_zscore=False)
-    plot_group_heatmap_4groups(rec, recording_index, use_zscore=True)
-    plot_cell_heatmap_4groups(
-        rec,
-        recording_index,
-        use_zscore=True,
-        sort_within_group_by_peak=True,
-    )
 # ============================================================================
 # SECTION 10. AUTO-EPISODE PROPOSAL
 # This is the optimization: propose episodes automatically from population activity.
@@ -1282,29 +1332,6 @@ class EpisodeSelector:
         order = np.argsort(peak_per_cell)
         step = max(0.3, np.nanpercentile(np.abs(rec.denoised), 95) * 2)
         
-        g1 = set([] if rec.group1_idx is None else rec.group1_idx.tolist())
-        g2 = set([] if rec.group2_idx is None else rec.group2_idx.tolist())
-        g3 = set([] if rec.group3_idx is None else rec.group3_idx.tolist())
-        g4 = set([] if rec.group4_idx is None else rec.group4_idx.tolist())
-        
-        for rank, cell_idx in enumerate(order):
-            if cell_idx in g1:
-                color = "k"   # group1
-            elif cell_idx in g2:
-                color = "r"   # group2
-            elif cell_idx in g3:
-                color = "b"   # group3
-            elif cell_idx in g4:
-                color = "m"   # group4
-            else:
-                color = "gray"
-        
-            self.ax.plot(
-                rec.time_s,
-                rec.denoised[cell_idx] + step * rank,
-                color=color,
-                lw=0.5
-            )
 
         self.ax.set_title(
             "Drag to select episode. Press Enter to keep current selection, Backspace to undo, q to finish"
@@ -1380,7 +1407,6 @@ def build_episode_library(recordings: list[Recording]) -> list[Episode]:
             ep = Episode(
                 recording_index=rec_idx,
                 motherfile=rec.motherfile,
-                age_hpf=rec.age_hpf,
                 fs=float(rec.fs),
                 start_idx=start_idx,
                 end_idx=end_idx,
@@ -1393,10 +1419,9 @@ def build_episode_library(recordings: list[Recording]) -> list[Episode]:
                 delta_ff=rec.delta_ff[:, start_idx:end_idx + 1].copy(),
                 detrended=rec.detrended[:, start_idx:end_idx + 1].copy(),
                 denoised=rec.denoised[:, start_idx:end_idx + 1].copy(),
-                group1_idx=rec.group1_idx.copy(),
-                group2_idx=rec.group2_idx.copy(),
-                group3_idx=rec.group3_idx.copy(),
-                group4_idx=rec.group4_idx.copy(),
+                
+                roi_labels=[labels.copy() for labels in rec.roi_labels] if rec.roi_labels is not None else None,
+                named_masks={k: v.copy() for k, v in rec.named_masks.items()} if rec.named_masks is not None else {},
             )
             episodes.append(ep)
 
@@ -1419,31 +1444,6 @@ def review_episode(ep: Episode, episode_index: int) -> None:
         (ep.detrended, "detrended"),
     ]
 
-    g1 = set([] if ep.group1_idx is None else ep.group1_idx.tolist())
-    g2 = set([] if ep.group2_idx is None else ep.group2_idx.tolist())
-    g3 = set([] if ep.group3_idx is None else ep.group3_idx.tolist())
-    g4 = set([] if ep.group4_idx is None else ep.group4_idx.tolist())
-
-    for ax, (arr, title) in zip(axes, panels):
-        step = max(0.3, np.nanpercentile(np.abs(arr), 95) * 2)
-
-        for k in range(arr.shape[0]):
-            if k in g1:
-                color = "k"   # group1
-            elif k in g2:
-                color = "r"   # group2
-            elif k in g3:
-                color = "b"   # group3
-            elif k in g4:
-                color = "m"   # group4
-            else:
-                color = "gray"
-
-            ax.plot(time_s, arr[k] + step * k, color=color, lw=0.5)
-
-        ax.set_title(title)
-        ax.axis("tight")
-
     fig.suptitle(f"Episode {episode_index}: {Path(ep.motherfile).name}")
     fig.tight_layout()
     plt.show(block=True)
@@ -1460,19 +1460,415 @@ def auto_count_active_cells(ep: Episode, threshold_std: float = 2.0) -> dict[str
     cell_std = np.nanstd(ep.delta_ff, axis=1)
     active = peaks > (threshold_std * np.maximum(cell_std, 1e-6))
 
-    g1 = np.array([], dtype=int) if ep.group1_idx is None else ep.group1_idx
-    g2 = np.array([], dtype=int) if ep.group2_idx is None else ep.group2_idx
-    g3 = np.array([], dtype=int) if ep.group3_idx is None else ep.group3_idx
-    g4 = np.array([], dtype=int) if ep.group4_idx is None else ep.group4_idx
 
-    return {
-        "active_group1": int(np.sum(active[g1])),
-        "active_group2": int(np.sum(active[g2])),
-        "active_group3": int(np.sum(active[g3])),
-        "active_group4": int(np.sum(active[g4])),
-        "active_total": int(np.sum(active)),
-    }
+def compute_label_mean_trace(rec: Recording, label_name: str) -> np.ndarray:
+    if rec.delta_ff is None:
+        raise ValueError("rec.delta_ff is None.")
 
+    idx = get_label_indices(rec, label_name)
+    if len(idx) == 0:
+        return np.full(rec.delta_ff.shape[1], np.nan)
+
+    return np.nanmean(rec.delta_ff[idx, :], axis=0)
+
+def plot_named_label_mean_traces(
+    rec: Recording,
+    recording_index: int,
+    label_names: list[str] | None = None,
+) -> dict[str, dict[str, float]]:
+    if rec.time_s is None or rec.delta_ff is None:
+        raise ValueError("time_s or delta_ff missing.")
+
+    if label_names is None:
+        label_names = list_label_names(rec)
+
+    peak_info = {}
+    fig, ax = plt.subplots(figsize=(12, 5))
+
+    for name in label_names:
+        trace = compute_label_mean_trace(rec, name)
+        ax.plot(rec.time_s, trace, lw=1.5, label=name)
+
+        if np.all(np.isnan(trace)):
+            peak_info[name] = {"peak_time": np.nan, "peak_value": np.nan}
+            continue
+
+        peak_idx = int(np.nanargmax(trace))
+        peak_t = float(rec.time_s[peak_idx])
+        peak_v = float(trace[peak_idx])
+        peak_info[name] = {"peak_time": peak_t, "peak_value": peak_v}
+
+    ax.set_title(f"Recording {recording_index}: label mean traces")
+    ax.set_xlabel("time (s)")
+    ax.set_ylabel("mean ΔF/F")
+    ax.legend()
+    plt.tight_layout()
+    plt.show(block=False)
+    return peak_info
+
+
+def count_active_cells_for_label(
+    arr: np.ndarray,
+    indices: np.ndarray,
+    threshold_std: float = 2.0,
+) -> int:
+    if len(indices) == 0:
+        return 0
+    peaks = np.nanmax(arr, axis=1)
+    cell_std = np.nanstd(arr, axis=1)
+    active = peaks > (threshold_std * np.maximum(cell_std, 1e-6))
+    return int(np.sum(active[indices]))
+
+def auto_count_active_cells_by_labels(
+    ep: Episode,
+    threshold_std: float = 2.0,
+) -> dict[str, int]:
+    out = {}
+    for name, idx in ep.named_masks.items():
+        out[f"active_{name}"] = count_active_cells_for_label(
+            ep.delta_ff, idx, threshold_std=threshold_std
+        )
+    out["active_total"] = int(np.sum(
+        np.nanmax(ep.delta_ff, axis=1) >
+        (threshold_std * np.maximum(np.nanstd(ep.delta_ff, axis=1), 1e-6))
+    ))
+    return out
+
+def label_summary_rows_for_recording(rec: Recording, recording_index: int) -> list[dict[str, Any]]:
+    rows = []
+    for name in list_label_names(rec):
+        idx = get_label_indices(rec, name)
+        rows.append({
+            "recording_index": recording_index,
+            "motherfile": rec.motherfile,
+            "label_name": name,
+            "n_cells": int(len(idx)),
+        })
+    return rows
+
+def label_summary_rows_for_episode(ep: Episode, episode_index: int) -> list[dict[str, Any]]:
+    rows = []
+    active_counts = auto_count_active_cells_by_labels(ep)
+
+    for name, idx in ep.named_masks.items():
+        rows.append({
+            "episode_index": episode_index,
+            "recording_index": ep.recording_index,
+            "motherfile": ep.motherfile,
+            "label_name": name,
+            "n_cells": int(len(idx)),
+            "active_cells": int(active_counts.get(f"active_{name}", 0)),
+        })
+    return rows
+
+# ============================================================================
+# SECTION 14. Plot
+# Heatmap and so on
+# ============================================================================
+def compute_label_mean_traces(
+    rec: Recording,
+    label_names: list[str] | None = None,
+) -> dict[str, np.ndarray]:
+    """
+    Compute mean deltaF/F trace for each label.
+
+    Parameters
+    ----------
+    rec : Recording
+    label_names : list[str] | None
+        Labels to include. If None, use all saved labels.
+
+    Returns
+    -------
+    dict[str, np.ndarray]
+        label_name -> mean trace
+    """
+    if rec.delta_ff is None:
+        raise ValueError("rec.delta_ff is None. Run compute_deltaff_for_recordings first.")
+
+    if label_names is None:
+        label_names = list_label_names(rec)
+
+    out = {}
+
+    for name in label_names:
+        idx = get_label_indices(rec, name)
+
+        if len(idx) == 0:
+            out[name] = np.full(rec.delta_ff.shape[1], np.nan)
+        else:
+            out[name] = np.nanmean(rec.delta_ff[idx, :], axis=0)
+
+    return out
+
+
+def plot_label_mean_traces(
+    rec: Recording,
+    recording_index: int,
+    label_names: list[str] | None = None,
+) -> dict[str, dict[str, float]]:
+    """
+    Plot mean deltaF/F traces for labels and mark peak time of each label.
+
+    Returns
+    -------
+    peak_info : dict
+        {
+            "label1": {"peak_time": ..., "peak_value": ...},
+            ...
+        }
+    """
+    if rec.time_s is None:
+        raise ValueError("rec.time_s is None. Run attach_time_axis first.")
+    if rec.delta_ff is None:
+        raise ValueError("rec.delta_ff is None. Run compute_deltaff_for_recordings first.")
+
+    traces = compute_label_mean_traces(rec, label_names=label_names)
+
+    fig, ax = plt.subplots(figsize=(12, 5))
+    peak_info = {}
+
+    for name, trace in traces.items():
+        ax.plot(rec.time_s, trace, lw=1.5, label=name)
+
+        if np.all(np.isnan(trace)):
+            peak_info[name] = {"peak_time": np.nan, "peak_value": np.nan}
+            continue
+
+        peak_idx = int(np.nanargmax(trace))
+        peak_t = float(rec.time_s[peak_idx])
+        peak_v = float(trace[peak_idx])
+
+        peak_info[name] = {"peak_time": peak_t, "peak_value": peak_v}
+
+        ax.plot(peak_t, peak_v, "o", ms=6)
+        ax.text(peak_t, peak_v, f" {name}", fontsize=9)
+
+    ax.set_title(f"Recording {recording_index}: label mean ΔF/F traces")
+    ax.set_xlabel("time (s)")
+    ax.set_ylabel("mean ΔF/F")
+    ax.axhline(0, ls="--", lw=0.8)
+    ax.legend()
+    plt.tight_layout()
+    plt.show(block=False)
+
+    print(f"Recording {recording_index} peak summary:")
+    for name, info in peak_info.items():
+        print(
+            f"  {name}: peak_time = {info['peak_time']:.3f} s, "
+            f"peak_value = {info['peak_value']:.4f}"
+        )
+
+    return peak_info
+
+
+def plot_label_heatmap(
+    rec: Recording,
+    recording_index: int,
+    label_names: list[str] | None = None,
+    use_zscore: bool = False,
+) -> None:
+    """
+    Plot a label-level heatmap using the mean deltaF/F of each label.
+
+    Parameters
+    ----------
+    rec : Recording
+    recording_index : int
+    label_names : list[str] | None
+        Labels to include. If None, use all saved labels.
+    use_zscore : bool
+        If True, z-score each label mean trace row-wise before plotting.
+    """
+    if rec.time_s is None:
+        raise ValueError("rec.time_s is None. Run attach_time_axis first.")
+    if rec.delta_ff is None:
+        raise ValueError("rec.delta_ff is None. Run compute_deltaff_for_recordings first.")
+
+    if label_names is None:
+        label_names = list_label_names(rec)
+
+    traces = compute_label_mean_traces(rec, label_names=label_names)
+
+    if len(traces) == 0:
+        raise ValueError("No labels found for this recording.")
+
+    mat = np.vstack([traces[name] for name in label_names])
+
+    if use_zscore:
+        plot_mat = _zscore_rows(mat)
+        title_suffix = " (row z-score)"
+        cbar_label = "z-score"
+    else:
+        plot_mat = mat
+        title_suffix = " (mean ΔF/F)"
+        cbar_label = "ΔF/F"
+
+    fig, ax = plt.subplots(figsize=(12, 1.2 * max(3, len(label_names))))
+    im = ax.imshow(
+        plot_mat,
+        aspect="auto",
+        cmap="viridis",
+        interpolation="nearest",
+        extent=[rec.time_s[0], rec.time_s[-1], len(label_names) + 0.5, 0.5],
+    )
+
+    ax.set_yticks(np.arange(1, len(label_names) + 1))
+    ax.set_yticklabels(label_names)
+    ax.set_xlabel("time (s)")
+    ax.set_title(f"Recording {recording_index}: label heatmap{title_suffix}")
+    plt.colorbar(im, ax=ax, label=cbar_label)
+    plt.tight_layout()
+    plt.show(block=False)
+
+
+def plot_cell_heatmap_by_labels(
+    rec: Recording,
+    recording_index: int,
+    label_names: list[str] | None = None,
+    use_zscore: bool = True,
+    sort_within_label_by_peak: bool = True,
+    include_unlabeled: bool = False,
+) -> None:
+    """
+    Plot cell-level heatmap, with rows sorted by label and optionally by peak time.
+
+    Notes
+    -----
+    - Multi-label ROIs are assigned to the first matching label in label_names.
+    - This avoids duplicated rows in the heatmap.
+    """
+    if rec.time_s is None:
+        raise ValueError("rec.time_s is None. Run attach_time_axis first.")
+    if rec.delta_ff is None:
+        raise ValueError("rec.delta_ff is None. Run compute_deltaff_for_recordings first.")
+
+    if label_names is None:
+        label_names = list_label_names(rec)
+
+    if len(label_names) == 0:
+        raise ValueError("No labels found for this recording.")
+
+    ordered_idx = []
+    label_boundaries = []
+    label_display_names = []
+
+    assigned = set()
+    start = 0
+
+    for name in label_names:
+        idx = get_label_indices(rec, name)
+
+        # avoid duplicate rows for multi-label cells
+        idx = np.array([i for i in idx if i not in assigned], dtype=int)
+
+        if len(idx) == 0:
+            continue
+
+        if sort_within_label_by_peak:
+            peak_times = np.nanargmax(rec.delta_ff[idx, :], axis=1)
+            order = np.argsort(peak_times)
+            idx = idx[order]
+
+        ordered_idx.extend(idx.tolist())
+        assigned.update(idx.tolist())
+
+        end = start + len(idx)
+        label_boundaries.append((start, end))
+        label_display_names.append(name)
+        start = end
+
+    if include_unlabeled:
+        unlabeled_idx = np.array(
+            [i for i in range(rec.delta_ff.shape[0]) if i not in assigned],
+            dtype=int
+        )
+        if len(unlabeled_idx) > 0:
+            if sort_within_label_by_peak:
+                peak_times = np.nanargmax(rec.delta_ff[unlabeled_idx, :], axis=1)
+                order = np.argsort(peak_times)
+                unlabeled_idx = unlabeled_idx[order]
+
+            ordered_idx.extend(unlabeled_idx.tolist())
+            end = start + len(unlabeled_idx)
+            label_boundaries.append((start, end))
+            label_display_names.append("unlabeled")
+            start = end
+
+    if len(ordered_idx) == 0:
+        raise ValueError("No cells available for selected labels.")
+
+    mat = rec.delta_ff[np.asarray(ordered_idx), :]
+
+    if use_zscore:
+        plot_mat = _zscore_rows(mat)
+        title_suffix = " (cell z-score)"
+        cbar_label = "z-score"
+    else:
+        plot_mat = mat
+        title_suffix = " (ΔF/F)"
+        cbar_label = "ΔF/F"
+
+    fig, ax = plt.subplots(figsize=(12, 7))
+    im = ax.imshow(
+        plot_mat,
+        aspect="auto",
+        cmap="viridis",
+        interpolation="nearest",
+        extent=[rec.time_s[0], rec.time_s[-1], plot_mat.shape[0], 0],
+    )
+
+    # horizontal separators
+    for _, end in label_boundaries[:-1]:
+        ax.axhline(end, color="w", lw=1.0)
+
+    yticks = []
+    yticklabels = []
+    for (start, end), label in zip(label_boundaries, label_display_names):
+        yticks.append((start + end) / 2)
+        yticklabels.append(label)
+
+    ax.set_yticks(yticks)
+    ax.set_yticklabels(yticklabels)
+    ax.set_xlabel("time (s)")
+    ax.set_ylabel("cells (grouped by label)")
+    ax.set_title(f"Recording {recording_index}: cell heatmap by labels{title_suffix}")
+    plt.colorbar(im, ax=ax, label=cbar_label)
+    plt.tight_layout()
+    plt.show(block=False)
+
+
+def plot_label_and_cell_heatmaps(
+    rec: Recording,
+    recording_index: int,
+    label_names: list[str] | None = None,
+) -> None:
+    """
+    Convenience wrapper:
+    1) label-level heatmap with raw mean ΔF/F
+    2) label-level heatmap with row z-score
+    3) cell-level heatmap with row z-score
+    """
+    plot_label_heatmap(
+        rec,
+        recording_index,
+        label_names=label_names,
+        use_zscore=False,
+    )
+    plot_label_heatmap(
+        rec,
+        recording_index,
+        label_names=label_names,
+        use_zscore=True,
+    )
+    plot_cell_heatmap_by_labels(
+        rec,
+        recording_index,
+        label_names=label_names,
+        use_zscore=True,
+        sort_within_label_by_peak=True,
+        include_unlabeled=False,
+    )
 
 # ============================================================================
 # SECTION 15. EXPORTS
@@ -1488,18 +1884,6 @@ def recording_to_summary_row(rec: Recording, idx: int) -> dict[str, Any]:
         "n_cells": rec.c_raw.shape[0],
         "n_frames": rec.c_raw.shape[1],
         "fs": rec.fs,
-
-        "split_x": rec.split_x,
-        "split_y": rec.split_y,
-        "age_hpf": rec.age_hpf,
-
-        # 👉 新的 4 组
-        "n_group1": None if rec.group1_idx is None else len(rec.group1_idx),
-        "n_group2": None if rec.group2_idx is None else len(rec.group2_idx),
-        "n_group3": None if rec.group3_idx is None else len(rec.group3_idx),
-        "n_group4": None if rec.group4_idx is None else len(rec.group4_idx),
-    }
-
 
 def episode_to_summary_row(ep: Episode, idx: int) -> dict[str, Any]:
     auto_counts = auto_count_active_cells(ep)
@@ -1526,72 +1910,15 @@ def save_pipeline_state(recordings: list[Recording], episodes: list[Episode], ou
     np.save(output_dir / "recordings_light.npy", np.array([asdict(r) for r in recordings], dtype=object), allow_pickle=True)
     np.save(output_dir / "episodes_light.npy", np.array([asdict(e) for e in episodes], dtype=object), allow_pickle=True)
 
-
-# ============================================================================
-# SECTION 16. RUN ORDER
-# Suite2p-only version
-# ============================================================================
-
-def main() -> None:
-    # 1) Compile Suite2p recordings
-    recordings = compile_recordings(
-        root_dir=ROOT_DIR,
-        use_iscell=True,
-        neuropil_coeff=0.7,
-        trace_mode="corrected",
-        fallback_fs=None,
-    )
-
-    if len(recordings) == 0:
-        raise ValueError(f"No Suite2p recordings found in {ROOT_DIR}")
-
-    # 2) Summarize compiled recordings
-    summary = summarize_recordings(recordings)
-    print(summary.head())
-
-    # Optional validation after compile
-    if OUTPUT_DIR is not None:
-        summary.to_csv(OUTPUT_DIR / "compiled_recordings_check.csv", index=False)
-
-    for i, rec in enumerate(recordings[:5]):
-        plot_recording_overview(rec, i)
-
-    # 3) Attach time axis from rec.fs
-    attach_time_axis(recordings)
-
-    # 4) Compute dF/F
-    compute_deltaff_for_recordings(recordings)
-
-    # Optional validation after dF/F
-    for i, rec in enumerate(recordings[:5]):
-        plot_deltaff_validation(rec, i)
+    label_recording_rows = []
+    for i, rec in enumerate(recordings):
+        label_recording_rows.extend(label_summary_rows_for_recording(rec, i))
+    pd.DataFrame(label_recording_rows).to_csv(output_dir / "recording_label_summary.csv", index=False)
     
-    # 5) Manual grouping: 4 groups by 2 user-drawn lines
-    for i, rec in enumerate(recordings):
-        assign_two_line_groups_interactive(rec, i)
-        plot_two_line_groups(rec, i)
-
-    # 6) Manual age entry
-    for i, rec in enumerate(recordings):
-        current = "" if rec.age_hpf is None else str(rec.age_hpf)
-        val = input(f"Recording {i} age_hpf ({Path(rec.motherfile).name}) [{current}]: ").strip()
-        if val:
-            rec.age_hpf = float(val)
-
-    # 7) Episode selection
-    episodes = build_episode_library(recordings)
-
-    # 8) Review episodes one by one
+    label_episode_rows = []
     for i, ep in enumerate(episodes):
-        review_episode(ep, i)
-        auto_counts = auto_count_active_cells(ep)
-        print(f"Auto counts: {auto_counts}")
-
-    # 9) Save outputs
-    if OUTPUT_DIR is not None:
-        save_pipeline_state(recordings, episodes, OUTPUT_DIR)
-        print(f"Saved outputs to: {OUTPUT_DIR}")
+        label_episode_rows.extend(label_summary_rows_for_episode(ep, i))
+    pd.DataFrame(label_episode_rows).to_csv(output_dir / "episode_label_summary.csv", index=False)
 
 
-if __name__ == "__main__":
-    main()
+
