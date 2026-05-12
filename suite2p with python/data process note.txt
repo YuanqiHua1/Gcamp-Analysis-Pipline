@@ -1,0 +1,517 @@
+可以。你可以按**分析目的**来选，不要每次随便改。
+
+## 1. 看真实信号强度 / 每个 ROI fire 情况
+
+```python
+trace_type="delta_ff"
+preprocess=None
+smooth_sigma=None
+remove_population_mean=False
+```
+
+用于：
+
+```text
+看真实 amplitude、burst 大小、ROI 之间谁强谁弱
+```
+
+这是最接近原始 ΔF/F 的显示方式。
+
+---
+
+## 2. 手工标 peak / valley
+
+```python
+trace_type="denoised"
+preprocess=None
+smooth_sigma=None
+remove_population_mean=False
+```
+
+用于：
+
+```text
+手工点击 peak / valley
+```
+
+因为 denoised 比 raw delta_ff 更稳定，不容易被噪声误导。
+
+如果还很 noisy：
+
+```python
+trace_type="delta_ff"
+preprocess="smooth"
+smooth_sigma=1.0
+remove_population_mean=False
+```
+
+---
+
+## 3. latency / onset / firing sequence
+
+推荐：
+
+```python
+trace_type="denoised"
+preprocess=None
+smooth_sigma=None
+remove_population_mean=False
+```
+
+用于：
+
+```text
+谁先激活，谁后激活
+```
+
+不要默认 zscore，也不要默认 remove population mean。
+
+如果 onset 检测太 noisy，可以：
+
+```python
+preprocess="smooth"
+smooth_sigma=1.0
+```
+
+但要知道 smoothing 可能轻微移动 onset。
+
+---
+
+## 4. functional clustering / correlation clustering
+
+推荐：
+
+```python
+trace_type="denoised"
+preprocess="zscore"
+smooth_sigma=None
+remove_population_mean=True
+```
+
+用于：
+
+```text
+找 temporal pattern 相似的 cell group
+```
+
+原因：
+
+```text
+zscore → 强调形状，不强调 amplitude
+remove_population_mean=True → 去掉全局共同激活，更容易看到 subnetworks
+```
+
+---
+
+## 5. heatmap / 比较 activity pattern
+
+如果想看 pattern：
+
+```python
+trace_type="denoised"
+preprocess="zscore"
+smooth_sigma=None
+remove_population_mean=False
+```
+
+如果想看真实强度：
+
+```python
+trace_type="delta_ff"
+preprocess=None
+smooth_sigma=None
+remove_population_mean=False
+```
+
+---
+
+## 6. plot cluster mean trace
+
+如果想显示真实 mean ΔF/F：
+
+```python
+trace_type="delta_ff"
+preprocess=None
+smooth_sigma=None
+remove_population_mean=False
+```
+
+如果想和 clustering 用同一套数据：
+
+```python
+trace_type="denoised"
+preprocess="zscore"
+smooth_sigma=None
+remove_population_mean=True
+```
+
+这两种都可以，但图标题里最好写清楚。
+
+---
+
+## 参数含义
+
+```python
+trace_type
+```
+
+选择信号来源：
+
+```text
+"delta_ff"  = 原始 ΔF/F，适合看真实强度
+"denoised"  = 平滑/去噪后的 ΔF/F，适合 timing 和 annotation
+"detrended" = 去趋势后的 fluorescence
+"raw"       = 原始 fluorescence
+```
+
+```python
+preprocess
+```
+
+选择额外处理：
+
+```text
+None            = 不额外处理
+"zscore"        = 每个 ROI 单独标准化
+"smooth"        = 额外时间平滑
+"zscore_smooth" = 平滑 + zscore
+```
+
+```python
+smooth_sigma
+```
+
+平滑强度，单位是 frame：
+
+```text
+None = 不平滑
+1.0  = 轻微平滑
+2.0  = 更强平滑
+```
+
+```python
+remove_population_mean
+```
+
+是否减掉所有 ROI 的平均活动：
+
+```text
+False = 保留真实总体 activity
+True  = 看每个 cell 相对群体的差异
+```
+
+---
+
+这是非常关键的问题。
+
+# `smooth` 和 `zscore` 影响的是完全不同的东西。
+
+---
+
+# 1. `smooth`
+
+```python
+preprocess="smooth"
+```
+
+作用：
+
+# 改变时间结构（temporal structure）
+
+它会：
+
+* 降低高频噪声
+* 让 trace 更平滑
+* peak 更圆滑
+* 小波动被压掉
+
+---
+
+# smooth 会影响什么
+
+## 会影响：
+
+### 1. peak timing（轻微）
+
+peak 可能：
+
+```text
+往后偏一点
+```
+
+---
+
+### 2. onset timing（比较明显）
+
+因为：
+
+sharp onset 会被 blur。
+
+---
+
+### 3. peak height
+
+peak 会：
+
+```text
+变矮
+```
+
+---
+
+### 4. subpeak structure
+
+很近的小 subpeak：
+
+```text
+可能被 merge
+```
+
+---
+
+# smooth 不太影响：
+
+* overall trend
+* low-frequency structure
+* large events
+
+---
+
+# 所以：
+
+## smooth 适合：
+
+```text
+人工观察
+annotation
+去除高频噪声
+```
+
+---
+
+## smooth 不适合：
+
+```text
+精确 onset latency
+真实 peak amplitude
+微小 subpeak timing
+```
+
+---
+
+# 2. `zscore`
+
+```python
+preprocess="zscore"
+```
+
+作用：
+
+# 改变 amplitude interpretation
+
+它：
+
+```python
+每个 ROI:
+(x - mean) / std
+```
+
+---
+
+# zscore 会影响什么
+
+## 会影响：
+
+### 1. amplitude
+
+原来：
+
+```text
+ROI A = 0.2
+ROI B = 0.02
+```
+
+zscore 后：
+
+可能：
+
+```text
+都差不多高
+```
+
+因为：
+
+它只保留：
+
+# “相对变化”
+
+---
+
+### 2. baseline
+
+baseline 被强制：
+
+```text
+mean = 0
+```
+
+---
+
+### 3. ROI 之间的强弱关系
+
+会消失。
+
+---
+
+# zscore 不太影响：
+
+## temporal pattern
+
+例如：
+
+```text
+谁先 rise
+谁后 rise
+shape
+oscillation
+```
+
+这些通常还在。
+
+---
+
+# 所以：
+
+## zscore 适合：
+
+```text
+functional clustering
+correlation
+heatmap comparison
+network analysis
+```
+
+因为：
+
+你关心：
+
+```text
+pattern similarity
+```
+
+不是 amplitude。
+
+---
+
+## zscore 不适合：
+
+```text
+真实 firing strength
+真实 ΔF/F 大小
+subpeak amplitude
+```
+
+---
+
+# 你研究 subpeak 时最重要
+
+如果你要研究：
+
+```text
+subpeak timing
+subpeak amplitude
+subpeak shape
+```
+
+我建议：
+
+---
+
+# 最推荐
+
+```python
+trace_type="delta_ff"
+preprocess=None
+```
+
+---
+
+# 如果太 noisy
+
+```python
+preprocess="smooth"
+smooth_sigma=1.0
+```
+
+但：
+
+```text
+一定不要太大
+```
+
+否则：
+
+subpeak 会 merge。
+
+---
+
+# 不推荐
+
+```python
+preprocess="zscore"
+```
+
+因为：
+
+你会失去：
+
+```text
+真实 peak 大小关系
+```
+
+---
+
+# 一个直观理解
+
+---
+
+# smooth
+
+像：
+
+```text
+低通滤波
+```
+
+改变：
+
+# 时间细节。
+
+---
+
+# zscore
+
+像：
+
+```text
+重新缩放 y-axis
+```
+
+改变：
+
+# 振幅意义。
+
+---
+
+# 最终总结（非常重要）
+
+| 目的                    | 推荐                  |
+| --------------------- | ------------------- |
+| 真实 ΔF/F               | `delta_ff + None`   |
+| noisy subpeak         | `delta_ff + smooth` |
+| annotation            | `denoised + None`   |
+| latency               | `denoised + None`   |
+| functional clustering | `denoised + zscore` |
+| correlation           | `denoised + zscore` |
+| amplitude analysis    | 不要 zscore           |
+| precise onset         | 不要 smooth           |
